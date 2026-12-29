@@ -665,7 +665,10 @@ export function toMagpieUsage({ pass, me, apiUsage, email, actions } = {}) {
     if (pass.renewsAt) out.until = pass.renewsAt
     if (pass.renew) out.renew = pass.renew
 
-    const hasCounts = pass.usedAmount !== undefined && pass.limitAmount !== undefined && pass.limitAmount > 0
+    const hasCounts = !pass.underOneCent
+      && pass.usedAmount !== undefined
+      && pass.limitAmount !== undefined
+      && pass.limitAmount > 0
     const usedLabel = pass.underOneCent
       ? 'Under $0.01'
       : (pass.usedAmount !== undefined ? fmtUsd(pass.usedAmount) : '')
