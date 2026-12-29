@@ -1,0 +1,513 @@
+// Clerk FAPI sign-in and session exchange for app.routerplus.com.
+//
+// RouterPlus authenticates the web console via Clerk proxied under /__clerk/v1,
+// including Clerk Client Trust / email_code second-factor verification on new
+// devices. After Clerk reaches status=complete, we mint a session JWT and POST
+// it to /auth/clerk/session to obtain the 7-day HttpOnly `tm_s` cookie.
+
+import {
+  CLERK_API_VERSION,
+  CLERK_JS_VERSION,
+  DEFAULT_CONSOLE_BASE,
+  DEFAULT_SESSION_TTL_MS,
+} from './constants.mjs'
+import { cookieExpiryMs, cookieValue, createCookieJar } from './cookies.mjs'
+import { consoleFetch, isCloudflareChallenge, safeErrorText } from './http.mjs'
+
+export class ClerkAuthError extends Error {
+  constructor(message, { code = 'CLERK_ERROR', status = 0 } = {}) {
+    super(message)
+    this.name = 'ClerkAuthError'
+    this.code = code
+    this.status = status
+  }
+}
+
+export function clerkUrl(consoleBase, path) {
+  const base = String(consoleBase || DEFAULT_CONSOLE_BASE).replace(/\/+$/, '')
+  const sep = path.includes('?') ? '&' : '?'
+  return `${base}/__clerk/v1${path}${sep}__clerk_api_version=${encodeURIComponent(CLERK_API_VERSION)}&_clerk_js_version=${encodeURIComponent(CLERK_JS_VERSION)}`
+}
+
+function extractClerkError(data, fallback) {
+  const first = data?.errors?.[0]
+  if (first) {
+    return safeErrorText(first.long_message || first.message || first.code, fallback)
+  }
+  return safeErrorText(data?.message || data?.error, fallback)
+}
+
+async function readClerkJson(response, label) {
+  const text = await response.text()
+  if (isCloudflareChallenge(response, text)) {
+    throw new ClerkAuthError(
+      'RouterPlus returned a Cloudflare verification challenge. Use the "Browser / Session cookie" sign-in method instead.',
+      { code: 'CLOUDFLARE_CHALLENGE', status: response.status },
+    )
+  }
+  let data = null
+  try {
+    data = text ? JSON.parse(text) : {}
+  } catch {
+    throw new ClerkAuthError(
+      `${label} returned non-JSON response (${response.status})`,
+      { code: 'INVALID_RESPONSE', status: response.status },
+    )
+  }
+  if (!response.ok) {
+    const code = data?.errors?.[0]?.code || 'CLERK_HTTP_ERROR'
+    throw new ClerkAuthError(
+      `${label} failed (${response.status}): ${extractClerkError(data, response.statusText || 'Unknown error')}`,
+      { code, status: response.status },
+    )
+  }
+  return data
+}
+
+function pickFactor(factors, preferred = ['email_code', 'totp', 'backup_code']) {
+  if (!Array.isArray(factors) || factors.length === 0) return null
+  for (const strategy of preferred) {
+    const match = factors.find((f) => f?.strategy === strategy)
+    if (match) return match
+  }
+  return factors[0]
+}
+
+function buildForm(fields) {
+  const params = new URLSearchParams()
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== undefined && v !== null && v !== '') params.set(k, String(v))
+  }
+  return params.toString()
+}
+
+async function prepareCodeChallenge({
+  consoleBase,
+  stage,
+  siaId,
+  factor,
+  jar,
+  fetchImpl,
+  signal,
+  userAgent,
+}) {
+  const strategy = factor?.strategy || 'email_code'
+  if (strategy === 'email_code') {
+    const endpoint = stage === 'first_factor' ? 'prepare_first_factor' : 'prepare_second_factor'
+    const form = buildForm({
+      strategy: 'email_code',
+      ...(factor?.email_address_id ? { email_address_id: factor.email_address_id } : {}),
+    })
+    const res = await consoleFetch(clerkUrl(consoleBase, `/client/sign_ins/${encodeURIComponent(siaId)}/${endpoint}`), {
+      jar,
+      consoleBase,
+      fetchImpl,
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: form,
+      referer: `${consoleBase}/login`,
+      userAgent,
+      signal,
+    })
+    const data = await readClerkJson(res, 'Clerk verification code request')
+    const safeIdentifier = data?.response?.first_factor_verification?.safe_identifier
+      || data?.response?.second_factor_verification?.safe_identifier
+      || factor?.safe_identifier
+      || ''
+    return { strategy, safeIdentifier }
+  }
+  return { strategy, safeIdentifier: factor?.safe_identifier || '' }
+}
+
+function sessionIdFromClerkPayload(data) {
+  return data?.response?.created_session_id
+    || data?.client?.last_active_session_id
+    || data?.client?.sessions?.find((s) => s?.status === 'active')?.id
+    || ''
+}
+
+function jwtFromClerkPayload(data, sessionId) {
+  const sessions = data?.client?.sessions
+  if (Array.isArray(sessions)) {
+    const match = (sessionId && sessions.find((s) => s?.id === sessionId))
+      || sessions.find((s) => s?.status === 'active')
+    if (match?.last_active_token?.jwt) return match.last_active_token.jwt
+  }
+  return data?.response?.last_active_token?.jwt || data?.jwt || ''
+}
+
+async function handleSignInPayload({
+  consoleBase,
+  data,
+  email,
+  jar,
+  fetchImpl,
+  signal,
+  userAgent,
+}) {
+  const signIn = data?.response
+  const status = signIn?.status
+  const siaId = signIn?.id || ''
+
+  if (status === 'complete') {
+    const sessionId = sessionIdFromClerkPayload(data)
+    return {
+      state: 'complete',
+      sessionId,
+      clerkJwt: jwtFromClerkPayload(data, sessionId),
+      email,
+      jar,
+    }
+  }
+
+  if (status === 'needs_second_factor' || status === 'needs_client_trust') {
+    const factor = pickFactor(signIn?.supported_second_factors, ['email_code', 'totp', 'backup_code'])
+    if (!factor) {
+      throw new ClerkAuthError('RouterPlus requested a second factor, but no supported verification method was returned.')
+    }
+    const { strategy, safeIdentifier } = await prepareCodeChallenge({
+      consoleBase,
+      stage: 'second_factor',
+      siaId,
+      factor,
+      jar,
+      fetchImpl,
+      signal,
+      userAgent,
+    })
+    return {
+      state: 'needs_code',
+      stage: 'second_factor',
+      strategy,
+      siaId,
+      safeIdentifier: safeIdentifier || email,
+      email,
+      jar,
+    }
+  }
+
+  if (status === 'needs_first_factor') {
+    const factor = pickFactor(signIn?.supported_first_factors, ['email_code'])
+    if (!factor || factor.strategy !== 'email_code') {
+      throw new ClerkAuthError('RouterPlus could not complete password sign-in and did not offer email code verification.')
+    }
+    const { strategy, safeIdentifier } = await prepareCodeChallenge({
+      consoleBase,
+      stage: 'first_factor',
+      siaId,
+      factor,
+      jar,
+      fetchImpl,
+      signal,
+      userAgent,
+    })
+    return {
+      state: 'needs_code',
+      stage: 'first_factor',
+      strategy,
+      siaId,
+      safeIdentifier: safeIdentifier || email,
+      email,
+      jar,
+    }
+  }
+
+  throw new ClerkAuthError(`Unexpected Clerk sign-in state: ${status || 'unknown'}`)
+}
+
+export async function startPasswordSignIn({
+  consoleBase = DEFAULT_CONSOLE_BASE,
+  email,
+  password,
+  jar = createCookieJar(),
+  fetchImpl = globalThis.fetch,
+  userAgent,
+  signal,
+}) {
+  const res = await consoleFetch(clerkUrl(consoleBase, '/client/sign_ins'), {
+    jar,
+    consoleBase,
+    fetchImpl,
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/x-www-form-urlencoded',
+    },
+    body: buildForm({
+      identifier: email,
+      password,
+      strategy: 'password',
+    }),
+    referer: `${consoleBase}/login`,
+    userAgent,
+    signal,
+  })
+  const data = await readClerkJson(res, 'Clerk sign-in')
+  return await handleSignInPayload({ consoleBase, data, email, jar, fetchImpl, signal, userAgent })
+}
+
+export async function startEmailCodeSignIn({
+  consoleBase = DEFAULT_CONSOLE_BASE,
+  email,
+  jar = createCookieJar(),
+  fetchImpl = globalThis.fetch,
+  userAgent,
+  signal,
+}) {
+  const res = await consoleFetch(clerkUrl(consoleBase, '/client/sign_ins'), {
+    jar,
+    consoleBase,
+    fetchImpl,
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/x-www-form-urlencoded',
+    },
+    body: buildForm({
+      identifier: email,
+    }),
+    referer: `${consoleBase}/login`,
+    userAgent,
+    signal,
+  })
+  const data = await readClerkJson(res, 'Clerk email sign-in')
+  const signIn = data?.response
+  if (signIn?.status === 'complete') {
+    return await handleSignInPayload({ consoleBase, data, email, jar, fetchImpl, signal, userAgent })
+  }
+  const factor = pickFactor(signIn?.supported_first_factors, ['email_code'])
+  if (!factor || factor.strategy !== 'email_code') {
+    throw new ClerkAuthError('Email code sign-in is not available for this account. Try Email + Password or Browser cookie.')
+  }
+  const { strategy, safeIdentifier } = await prepareCodeChallenge({
+    consoleBase,
+    stage: 'first_factor',
+    siaId: signIn.id,
+    factor,
+    jar,
+    fetchImpl,
+    signal,
+    userAgent,
+  })
+  return {
+    state: 'needs_code',
+    stage: 'first_factor',
+    strategy,
+    siaId: signIn.id,
+    safeIdentifier: safeIdentifier || email,
+    email,
+    jar,
+  }
+}
+
+export async function submitVerificationCode({
+  consoleBase = DEFAULT_CONSOLE_BASE,
+  challenge,
+  code,
+  jar = challenge?.jar || createCookieJar(),
+  fetchImpl = globalThis.fetch,
+  userAgent,
+  signal,
+}) {
+  const cleaned = String(code ?? '').replace(/[\s-]+/g, '').trim()
+  if (!cleaned) {
+    throw new ClerkAuthError('Verification code is empty.', { code: 'EMPTY_CODE' })
+  }
+  const endpoint = challenge.stage === 'first_factor'
+    ? 'attempt_first_factor'
+    : 'attempt_second_factor'
+  const res = await consoleFetch(
+    clerkUrl(consoleBase, `/client/sign_ins/${encodeURIComponent(challenge.siaId)}/${endpoint}`),
+    {
+      jar,
+      consoleBase,
+      fetchImpl,
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: buildForm({
+        strategy: challenge.strategy || 'email_code',
+        code: cleaned,
+      }),
+      referer: `${consoleBase}/login`,
+      userAgent,
+      signal,
+    },
+  )
+  const data = await readClerkJson(res, 'Clerk verification')
+  return await handleSignInPayload({
+    consoleBase,
+    data,
+    email: challenge.email || '',
+    jar,
+    fetchImpl,
+    signal,
+    userAgent,
+  })
+}
+
+async function fetchClerkClient({ consoleBase, jar, fetchImpl, userAgent, signal }) {
+  const res = await consoleFetch(clerkUrl(consoleBase, '/client'), {
+    jar,
+    consoleBase,
+    fetchImpl,
+    method: 'GET',
+    headers: { accept: 'application/json' },
+    referer: `${consoleBase}/console/pass`,
+    userAgent,
+    signal,
+  })
+  return await readClerkJson(res, 'Clerk client lookup')
+}
+
+async function mintClerkJwt({ consoleBase, sessionId, jar, fetchImpl, userAgent, signal }) {
+  const res = await consoleFetch(
+    clerkUrl(consoleBase, `/client/sessions/${encodeURIComponent(sessionId)}/tokens`),
+    {
+      jar,
+      consoleBase,
+      fetchImpl,
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: '',
+      referer: `${consoleBase}/auth/clerk/complete?next=%2Fconsole%2Fpass`,
+      userAgent,
+      signal,
+    },
+  )
+  const data = await readClerkJson(res, 'Clerk session token mint')
+  const jwt = data?.jwt || data?.response?.jwt || ''
+  if (!jwt) {
+    throw new ClerkAuthError('Clerk returned no session JWT.', { code: 'NO_JWT' })
+  }
+  return jwt
+}
+
+/**
+ * Exchange a Clerk active session JWT for RouterPlus's 7-day HttpOnly `tm_s` cookie.
+ */
+export async function exchangeClerkSession({
+  consoleBase = DEFAULT_CONSOLE_BASE,
+  sessionId = '',
+  clerkJwt = '',
+  jar,
+  fetchImpl = globalThis.fetch,
+  userAgent,
+  signal,
+}) {
+  let sid = sessionId
+  let jwt = clerkJwt
+
+  if (!sid || !jwt) {
+    const clientData = await fetchClerkClient({ consoleBase, jar, fetchImpl, userAgent, signal })
+    const sessions = clientData?.response?.sessions || clientData?.client?.sessions || []
+    const active = (sid && sessions.find((s) => s?.id === sid))
+      || sessions.find((s) => s?.status === 'active')
+    if (!active) {
+      throw new ClerkAuthError('RouterPlus Clerk session is no longer active; sign in again.', {
+        code: 'SESSION_EXPIRED',
+      })
+    }
+    sid = active.id
+    if (!jwt) {
+      jwt = active.last_active_token?.jwt || ''
+    }
+  }
+
+  if (!jwt) {
+    jwt = await mintClerkJwt({ consoleBase, sessionId: sid, jar, fetchImpl, userAgent, signal })
+  }
+
+  // Always prefer touching/minting a fresh JWT if the cached one looks stale or rejected.
+  const postSession = async (token) => {
+    const res = await consoleFetch(`${consoleBase}/auth/clerk/session`, {
+      jar,
+      consoleBase,
+      fetchImpl,
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+      },
+      body: buildForm({
+        token,
+        next: '/console/pass',
+      }),
+      redirect: 'manual',
+      referer: `${consoleBase}/auth/clerk/complete?next=%2Fconsole%2Fpass`,
+      userAgent,
+      signal,
+    })
+    return res
+  }
+
+  let res = await postSession(jwt)
+  if (!cookieValue(jar, 'tm_s') && (res.status === 401 || res.status === 400 || res.status === 302)) {
+    const location = res.headers?.get?.('location') || ''
+    if (!location.includes('/console')) {
+      const freshJwt = await mintClerkJwt({ consoleBase, sessionId: sid, jar, fetchImpl, userAgent, signal })
+      res = await postSession(freshJwt)
+    }
+  }
+
+  if (!cookieValue(jar, 'tm_s')) {
+    const location = res.headers?.get?.('location') || ''
+    const body = res.status >= 400 ? await res.text().catch(() => '') : ''
+    if (isCloudflareChallenge(res, body)) {
+      throw new ClerkAuthError(
+        'RouterPlus session exchange hit a Cloudflare challenge. Use the "Browser / Session cookie" sign-in method instead.',
+        { code: 'CLOUDFLARE_CHALLENGE', status: res.status },
+      )
+    }
+    throw new ClerkAuthError(
+      `RouterPlus session exchange did not issue a console cookie (status=${res.status}${location ? `, location=${location}` : ''}).`,
+      { code: 'SESSION_EXCHANGE_FAILED', status: res.status },
+    )
+  }
+
+  return {
+    jar,
+    sessionId: sid,
+    expiresAt: cookieExpiryMs(jar, 'tm_s') || Date.now() + DEFAULT_SESSION_TTL_MS,
+  }
+}
+
+/**
+ * Refresh the RouterPlus `tm_s` cookie using the long-lived Clerk client cookie.
+ */
+export async function refreshConsoleSession({
+  consoleBase = DEFAULT_CONSOLE_BASE,
+  jar,
+  sessionId = '',
+  fetchImpl = globalThis.fetch,
+  userAgent,
+  signal,
+}) {
+  const clientData = await fetchClerkClient({ consoleBase, jar, fetchImpl, userAgent, signal })
+  const sessions = clientData?.response?.sessions || clientData?.client?.sessions || []
+  const active = (sessionId && sessions.find((s) => s?.id === sessionId && s?.status === 'active'))
+    || sessions.find((s) => s?.status === 'active')
+  if (!active) {
+    throw new ClerkAuthError('RouterPlus Clerk session expired; sign in again.', {
+      code: 'SESSION_EXPIRED',
+    })
+  }
+  const jwt = await mintClerkJwt({ consoleBase, sessionId: active.id, jar, fetchImpl, userAgent, signal })
+  return await exchangeClerkSession({
+    consoleBase,
+    sessionId: active.id,
+    clerkJwt: jwt,
+    jar,
+    fetchImpl,
+    userAgent,
+    signal,
+  })
+}

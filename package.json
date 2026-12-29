@@ -1,0 +1,51 @@
+{
+  "name": "magpie-routerplus-pass",
+  "version": "0.1.0",
+  "description": "RouterPlus Pass provider plugin for Magpie: hardcoded Pass model catalog, Clerk login with email OTP verification, auto-read or create RouterPlus Pass API key, and Pass quota tracking via console session.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "src/",
+    "assets/icon.svg",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "plugin",
+    "routerplus",
+    "routerplus-pass",
+    "deepseek"
+  ],
+  "license": "MIT",
+  "author": "dao-awa",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dao-awa/magpie-routerplus-pass.git"
+  },
+  "homepage": "https://github.com/dao-awa/magpie-routerplus-pass#readme",
+  "bugs": {
+    "url": "https://github.com/dao-awa/magpie-routerplus-pass/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test",
+    "probe": "node scripts/live-probe.mjs"
+  },
+  "magpie": {
+    "name": "RouterPlus Pass",
+    "maxConcurrency": 5,
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJSb3V0ZXJQbHVzIFBhc3MiPgogIDxkZWZzPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJycCIgeDE9IjgiIHkxPSI4IiB4Mj0iNTYiIHkyPSI1NiIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM2MEE1RkEiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiM2MzY2RjEiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjOEI1Q0Y2Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNCIgZmlsbD0iIzBCMTAyMCIvPgogIDxwYXRoIGQ9Ik0xNiA0NFYyMGgxNGM2LjIgMCAxMCAzLjIgMTAgOC41IDAgMy45LTIuMiA2LjctNS44IDcuOEw0MSA0NGgtNy44bC01LjYtNi44SDIyVjQ0aC02Wm02LTEyaDcuMmMyLjggMCA0LjYtMS4zIDQuNi0zLjZTMzIgMjUgMjkuMiAyNUgyMnY3WiIgZmlsbD0idXJsKCNycCkiLz4KICA8cGF0aCBkPSJNNDcgMTZ2MTJNNDEgMjJoMTIiIHN0cm9rZT0idXJsKCNycCkiIHN0cm9rZS13aWR0aD0iNC41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KPC9zdmc+Cg==",
+    "summary": {
+      "en": "RouterPlus Pass provider for Magpie: Clerk sign-in with email verification code support, auto-read or create the RouterPlus Pass API key, hardcoded Pass models, and Pass quota tracking from the console.",
+      "zh": "RouterPlus Pass 插件：支持 Clerk 邮箱密码（含新设备邮箱验证码）/ 免密验证码 / Cookie 登录，自动读取或创建 RouterPlus Pass Key，内置 Pass 模型列表并通过控制台读取 Pass 月度额度。"
+    }
+  }
+}
