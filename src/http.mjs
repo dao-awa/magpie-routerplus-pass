@@ -106,6 +106,7 @@ export async function consoleFetch(url, {
   referer,
   origin,
   userAgent,
+  keepalive,
   signal,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 } = {}) {
@@ -124,13 +125,15 @@ export async function consoleFetch(url, {
     reqHeaders.set('user-agent', userAgent)
   }
 
-  const response = await fetchImpl(url, {
+  const init = {
     method,
     headers: reqHeaders,
     body,
     redirect,
     signal: withTimeoutSignal(signal, timeoutMs),
-  })
+  }
+  if (keepalive !== undefined) init.keepalive = keepalive
+  const response = await fetchImpl(url, init)
   if (jar) applyResponseCookies(jar, response)
   return response
 }

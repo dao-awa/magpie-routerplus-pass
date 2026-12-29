@@ -189,6 +189,24 @@ test('refreshConsoleSession mints fresh JWT and renews tm_s', async () => {
   assert.equal(out.sessionId, 'sess_live')
 })
 
+test('startPasswordSignIn surfaces clear diagnostics on Clerk 429', async () => {
+  const fakeFetch = async (_url, init = {}) => {
+    assert.equal(new Headers(init.headers).get('connection'), 'close')
+    assert.equal(init.keepalive, false)
+    return makeResponse(
+      { errors: [{ code: 'too_many_requests', message: 'Too many requests. Please try again in a bit.' }] },
+      { status: 429, headers: { 'retry-after': '12', 'cf-ray': 'abc123-NRT' } },
+    )
+  }
+  await assert.rejects(
+    () => startPasswordSignIn({ email: 'user@example.com', password: 'pw', fetchImpl: fakeFetch }),
+    (err) => err.status === 429
+      && /retry-after=12/.test(err.message)
+      && /cf-ray=abc123-NRT/.test(err.message)
+      && /Browser session cookie/i.test(err.message),
+  )
+})
+
 test('startPasswordSignIn surfaces clear message on Cloudflare challenge', async () => {
   const fakeFetch = async () => makeResponse('<html>Just a moment...</html>', {
     status: 403,

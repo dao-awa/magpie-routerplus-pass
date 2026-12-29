@@ -37,11 +37,20 @@ function extractClerkError(data, fallback) {
   return safeErrorText(data?.message || data?.error, fallback)
 }
 
+function clerkHeaders(extra = {}) {
+  return {
+    accept: 'application/json',
+    'accept-language': 'en-US,en;q=0.9',
+    connection: 'close',
+    ...extra,
+  }
+}
+
 async function readClerkJson(response, label) {
   const text = await response.text()
   if (isCloudflareChallenge(response, text)) {
     throw new ClerkAuthError(
-      'RouterPlus returned a Cloudflare verification challenge. Use the "Browser / Session cookie" sign-in method instead.',
+      'RouterPlus returned a Cloudflare verification challenge. Use the "Browser session cookie" sign-in method instead.',
       { code: 'CLOUDFLARE_CHALLENGE', status: response.status },
     )
   }
@@ -56,8 +65,21 @@ async function readClerkJson(response, label) {
   }
   if (!response.ok) {
     const code = data?.errors?.[0]?.code || 'CLERK_HTTP_ERROR'
+    const baseMsg = extractClerkError(data, response.statusText || 'Unknown error')
+    if (response.status === 429) {
+      const retryAfter = response.headers?.get?.('retry-after')?.trim() || ''
+      const cfRay = response.headers?.get?.('cf-ray')?.trim() || ''
+      const meta = [
+        retryAfter ? `retry-after=${retryAfter}` : '',
+        cfRay ? `cf-ray=${cfRay}` : '',
+      ].filter(Boolean).join(', ')
+      throw new ClerkAuthError(
+        `${label} failed (429${meta ? `, ${meta}` : ''}): ${baseMsg} Shared proxy IPs often trigger Clerk's sign-in rate limit — wait a minute, switch proxy node, or use "Browser session cookie".`,
+        { code, status: 429 },
+      )
+    }
     throw new ClerkAuthError(
-      `${label} failed (${response.status}): ${extractClerkError(data, response.statusText || 'Unknown error')}`,
+      `${label} failed (${response.status}): ${baseMsg}`,
       { code, status: response.status },
     )
   }
@@ -103,13 +125,11 @@ async function prepareCodeChallenge({
       consoleBase,
       fetchImpl,
       method: 'POST',
-      headers: {
-        accept: 'application/json',
-        'content-type': 'application/x-www-form-urlencoded',
-      },
+      headers: clerkHeaders({ 'content-type': 'application/x-www-form-urlencoded' }),
       body: form,
       referer: `${consoleBase}/login`,
       userAgent,
+      keepalive: false,
       signal,
     })
     const data = await readClerkJson(res, 'Clerk verification code request')
@@ -232,10 +252,7 @@ export async function startPasswordSignIn({
     consoleBase,
     fetchImpl,
     method: 'POST',
-    headers: {
-      accept: 'application/json',
-      'content-type': 'application/x-www-form-urlencoded',
-    },
+    headers: clerkHeaders({ 'content-type': 'application/x-www-form-urlencoded' }),
     body: buildForm({
       identifier: email,
       password,
@@ -243,6 +260,7 @@ export async function startPasswordSignIn({
     }),
     referer: `${consoleBase}/login`,
     userAgent,
+    keepalive: false,
     signal,
   })
   const data = await readClerkJson(res, 'Clerk sign-in')
@@ -262,15 +280,13 @@ export async function startEmailCodeSignIn({
     consoleBase,
     fetchImpl,
     method: 'POST',
-    headers: {
-      accept: 'application/json',
-      'content-type': 'application/x-www-form-urlencoded',
-    },
+    headers: clerkHeaders({ 'content-type': 'application/x-www-form-urlencoded' }),
     body: buildForm({
       identifier: email,
     }),
     referer: `${consoleBase}/login`,
     userAgent,
+    keepalive: false,
     signal,
   })
   const data = await readClerkJson(res, 'Clerk email sign-in')
@@ -326,16 +342,14 @@ export async function submitVerificationCode({
       consoleBase,
       fetchImpl,
       method: 'POST',
-      headers: {
-        accept: 'application/json',
-        'content-type': 'application/x-www-form-urlencoded',
-      },
+      headers: clerkHeaders({ 'content-type': 'application/x-www-form-urlencoded' }),
       body: buildForm({
         strategy: challenge.strategy || 'email_code',
         code: cleaned,
       }),
       referer: `${consoleBase}/login`,
       userAgent,
+      keepalive: false,
       signal,
     },
   )
@@ -351,13 +365,26 @@ export async function submitVerificationCode({
   })
 }
 
+async function clerkFetchRetry(url, opts) {
+  let res
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    res = await consoleFetch(url, { ...opts, keepalive: false })
+    if (res.status !== 502 && res.status !== 503 && res.status !== 504) return res
+    if (attempt === 0) {
+      await res.body?.cancel?.().catch(() => {})
+      await new Promise((r) => setTimeout(r, 400))
+    }
+  }
+  return res
+}
+
 async function fetchClerkClient({ consoleBase, jar, fetchImpl, userAgent, signal }) {
-  const res = await consoleFetch(clerkUrl(consoleBase, '/client'), {
+  const res = await clerkFetchRetry(clerkUrl(consoleBase, '/client'), {
     jar,
     consoleBase,
     fetchImpl,
     method: 'GET',
-    headers: { accept: 'application/json' },
+    headers: clerkHeaders(),
     referer: `${consoleBase}/console/pass`,
     userAgent,
     signal,
@@ -366,17 +393,14 @@ async function fetchClerkClient({ consoleBase, jar, fetchImpl, userAgent, signal
 }
 
 async function mintClerkJwt({ consoleBase, sessionId, jar, fetchImpl, userAgent, signal }) {
-  const res = await consoleFetch(
+  const res = await clerkFetchRetry(
     clerkUrl(consoleBase, `/client/sessions/${encodeURIComponent(sessionId)}/tokens`),
     {
       jar,
       consoleBase,
       fetchImpl,
       method: 'POST',
-      headers: {
-        accept: 'application/json',
-        'content-type': 'application/x-www-form-urlencoded',
-      },
+      headers: clerkHeaders({ 'content-type': 'application/x-www-form-urlencoded' }),
       body: '',
       referer: `${consoleBase}/auth/clerk/complete?next=%2Fconsole%2Fpass`,
       userAgent,
