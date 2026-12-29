@@ -9,9 +9,8 @@
 - **内置 Pass 模型列表**：写死 RouterPlus Pass 当前官方支持的模型（`deepseek/deepseek-v4.1-flash-1214`，1M 上下文，支持文本+图片输入、工具调用、以及 `none/low/medium/high/xhigh/max` 推理强度）。
 - **多种登录方式（覆盖 Clerk 新设备邮箱验证码）**：
   1. **Email & Password（自动获取/创建 Pass Key）**：直连 RouterPlus Clerk 登录；遇到新设备 **Client Trust 邮箱验证码** 时自动触发 Magpie 验证码输入框，输入 6 位码即可完成登录。
-  2. **Email code（免密邮箱验证码）**：仅填写邮箱，接收并输入验证码登录。
-  3. **Browser session cookie**：粘贴 `app.routerplus.com` 的 `Cookie` 请求头（或 `tm_s` 值），适合 Google OAuth 登录或遇到 Cloudflare 验证的场景。
-  4. **API key only**：直接粘贴 `tm_vk_...` 虚拟 Key（仅用于调用模型，无法读取 Pass 月度额度，仅显示预充值余额）。
+  2. **Browser session cookie**：粘贴 `app.routerplus.com` 的 `Cookie` 请求头（或 `tm_s` 值），适合 Google OAuth 登录或遇到 Cloudflare 验证的场景。
+  3. **API key only**：直接粘贴 `tm_vk_...` 虚拟 Key（仅用于调用模型，无法读取 Pass 月度额度，仅显示预充值余额）。
 - **自动检测 / 读取 / 创建 `RouterPlus Pass` Key**：
   - 登录后检查 `GET /console/keys`。
   - 若已存在启用的 `RouterPlus Pass` Key（且支持二次读取），优先选择 `Pass first` 计费模式的 Key 并通过 `POST /console/keys/copy` 读取完整 Key。

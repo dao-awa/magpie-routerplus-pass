@@ -267,58 +267,6 @@ export async function startPasswordSignIn({
   return await handleSignInPayload({ consoleBase, data, email, jar, fetchImpl, signal, userAgent })
 }
 
-export async function startEmailCodeSignIn({
-  consoleBase = DEFAULT_CONSOLE_BASE,
-  email,
-  jar = createCookieJar(),
-  fetchImpl = globalThis.fetch,
-  userAgent,
-  signal,
-}) {
-  const res = await consoleFetch(clerkUrl(consoleBase, '/client/sign_ins'), {
-    jar,
-    consoleBase,
-    fetchImpl,
-    method: 'POST',
-    headers: clerkHeaders({ 'content-type': 'application/x-www-form-urlencoded' }),
-    body: buildForm({
-      identifier: email,
-    }),
-    referer: `${consoleBase}/login`,
-    userAgent,
-    keepalive: false,
-    signal,
-  })
-  const data = await readClerkJson(res, 'Clerk email sign-in')
-  const signIn = data?.response
-  if (signIn?.status === 'complete') {
-    return await handleSignInPayload({ consoleBase, data, email, jar, fetchImpl, signal, userAgent })
-  }
-  const factor = pickFactor(signIn?.supported_first_factors, ['email_code'])
-  if (!factor || factor.strategy !== 'email_code') {
-    throw new ClerkAuthError('Email code sign-in is not available for this account. Try Email + Password or Browser cookie.')
-  }
-  const { strategy, safeIdentifier } = await prepareCodeChallenge({
-    consoleBase,
-    stage: 'first_factor',
-    siaId: signIn.id,
-    factor,
-    jar,
-    fetchImpl,
-    signal,
-    userAgent,
-  })
-  return {
-    state: 'needs_code',
-    stage: 'first_factor',
-    strategy,
-    siaId: signIn.id,
-    safeIdentifier: safeIdentifier || email,
-    email,
-    jar,
-  }
-}
-
 export async function submitVerificationCode({
   consoleBase = DEFAULT_CONSOLE_BASE,
   challenge,

@@ -11,7 +11,6 @@ import {
 import {
   exchangeClerkSession,
   refreshConsoleSession,
-  startEmailCodeSignIn,
   startPasswordSignIn,
   submitVerificationCode,
 } from '../src/clerk.mjs'
@@ -132,34 +131,6 @@ test('startPasswordSignIn handles Clerk needs_second_factor email_code flow (Cli
   })
   assert.equal(cookieValue(exchanged.jar, 'tm_s'), 'console-session')
   assert.ok(exchanged.expiresAt > Date.now())
-})
-
-test('startEmailCodeSignIn prepares email_code first factor', async () => {
-  const fakeFetch = async (url) => {
-    if (url.includes('/client/sign_ins?')) {
-      return makeResponse({
-        response: {
-          id: 'sia_email',
-          status: 'needs_first_factor',
-          supported_first_factors: [{ strategy: 'email_code', email_address_id: 'idn_1', safe_identifier: 'u***@example.com' }],
-        },
-      })
-    }
-    if (url.includes('/prepare_first_factor')) {
-      return makeResponse({
-        response: {
-          id: 'sia_email',
-          first_factor_verification: { strategy: 'email_code', safe_identifier: 'u***@example.com' },
-        },
-      })
-    }
-    throw new Error(`Unexpected URL: ${url}`)
-  }
-
-  const step = await startEmailCodeSignIn({ email: 'user@example.com', fetchImpl: fakeFetch })
-  assert.equal(step.state, 'needs_code')
-  assert.equal(step.stage, 'first_factor')
-  assert.equal(step.siaId, 'sia_email')
 })
 
 test('refreshConsoleSession mints fresh JWT and renews tm_s', async () => {

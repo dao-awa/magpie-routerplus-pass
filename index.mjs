@@ -37,7 +37,6 @@ import {
 import {
   exchangeClerkSession,
   refreshConsoleSession,
-  startEmailCodeSignIn,
   startPasswordSignIn,
   submitVerificationCode,
 } from './src/clerk.mjs'
@@ -404,60 +403,6 @@ export async function server(input = {}) {
         },
         {
           type: 'oauth',
-          label: 'Email code (passwordless, auto Pass key)',
-          prompts: [
-            {
-              type: 'text',
-              key: 'email',
-              message: 'RouterPlus email address',
-              placeholder: 'you@example.com',
-              validate: (v) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v ?? '').trim()) ? undefined : 'Enter a valid email address'),
-            },
-          ],
-          async authorize(inputs, { signal } = {}) {
-            const email = String(inputs?.email ?? '').trim()
-            if (!email) return { type: 'failed', error: 'Email is required.' }
-            try {
-              const step = await startEmailCodeSignIn({
-                consoleBase,
-                email,
-                jar: createCookieJar(),
-                fetchImpl: httpFetch,
-                userAgent,
-                signal,
-              })
-              if (step.state === 'needs_code') {
-                return makeCodeChallengeResult(step, { consoleBase, keyName, fetchImpl: httpFetch, userAgent, log })
-              }
-              const result = await finalizeConsoleSignIn({
-                consoleBase,
-                keyName,
-                jar: step.jar,
-                sessionId: step.sessionId,
-                clerkJwt: step.clerkJwt,
-                email: step.email,
-                fetchImpl: httpFetch,
-                userAgent,
-                signal,
-              })
-              return {
-                url: '',
-                instructions: 'Completing RouterPlus sign-in…',
-                method: 'auto',
-                async callback() {
-                  return result
-                },
-              }
-            } catch (error) {
-              if (signal?.aborted) throw error
-              const msg = error?.message ?? String(error)
-              log('warn', `email-code sign-in failed: ${msg}`)
-              return { type: 'failed', error: msg.slice(0, 500) }
-            }
-          },
-        },
-        {
-          type: 'oauth',
           label: 'Browser session cookie (tm_s / Cookie)',
           prompts: [
             {
@@ -541,7 +486,7 @@ export async function server(input = {}) {
           if (!key) return { error: 'Not signed in', windows: [] }
           const apiRes = await fetchApiUsage({ apiBase, apiKey: key, fetchImpl: httpFetch, userAgent }).catch(() => ({ status: 0, data: null }))
           const out = toMagpieUsage({ apiUsage: apiRes.data, actions })
-          out.error = 'Pass quota requires web sign-in (Email & Password, Email code, or Cookie). Showing prepaid credit only.'
+          out.error = 'Pass quota requires web sign-in (Email & Password or Cookie). Showing prepaid credit only.'
           out.signIn = 'kept'
           return out
         }
@@ -605,7 +550,7 @@ export async function server(input = {}) {
           throw new Error(`Unknown action: ${id}`)
         }
         if (!state) {
-          throw new Error('Syncing a Pass key requires a web session sign-in (Email & Password, Email code, or Cookie).')
+          throw new Error('Syncing a Pass key requires a web session sign-in (Email & Password or Cookie).')
         }
 
         const runSync = async (jar) => {
