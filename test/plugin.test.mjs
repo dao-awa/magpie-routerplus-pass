@@ -84,6 +84,7 @@ test('email + password login handles OTP verification and auto-reads existing Ro
   const pwdMethod = plugin.auth.methods[0]
   const challenge = await pwdMethod.authorize({ email: 'user@example.com', password: 'pw' })
   assert.equal(challenge.method, 'code')
+  assert.equal(challenge.url, '')
   assert.match(challenge.instructions, /u\*\*\*@example\.com/)
 
   const done = await challenge.callback('123456')

@@ -1,6 +1,6 @@
 {
   "name": "magpie-routerplus-pass",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "RouterPlus Pass provider plugin for Magpie: hardcoded Pass model catalog, Clerk login with email OTP verification, auto-read or create RouterPlus Pass API key, and Pass quota tracking via console session.",
   "type": "module",
   "main": "./index.mjs",

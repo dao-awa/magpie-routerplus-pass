@@ -166,7 +166,7 @@ function makeCodeChallengeResult(challenge, { consoleBase, keyName, fetchImpl, u
       : `Verification code sent to ${target}. Enter the 6-digit code from your email:`
 
   return {
-    url: `${consoleBase}/login`,
+    url: '',
     instructions,
     method: 'code',
     async callback(code, { signal } = {}) {
@@ -387,7 +387,7 @@ export async function server(input = {}) {
               })
               log('info', `signed in ${result.accountId} (key ${result.metadata?.keyCreated ? 'created' : 'reused'})`)
               return {
-                url: `${consoleBase}/console/pass`,
+                url: '',
                 instructions: 'Completing RouterPlus sign-in…',
                 method: 'auto',
                 async callback() {
@@ -441,7 +441,7 @@ export async function server(input = {}) {
                 signal,
               })
               return {
-                url: `${consoleBase}/console/pass`,
+                url: '',
                 instructions: 'Completing RouterPlus sign-in…',
                 method: 'auto',
                 async callback() {
@@ -484,7 +484,7 @@ export async function server(input = {}) {
               })
               log('info', `cookie sign-in ${result.accountId} (key ${result.metadata?.keyCreated ? 'created' : 'reused'})`)
               return {
-                url: `${consoleBase}/console/pass`,
+                url: '',
                 instructions: 'Validating RouterPlus session and syncing Pass key…',
                 method: 'auto',
                 async callback() {
